@@ -356,34 +356,54 @@ func runUnseal(args []string) {
 		fmt.Fprintln(os.Stderr, "usage: picoman unseal [passphrase]")
 		os.Exit(1)
 	}
-	passphrase, err := resolveCLIUnseal(args)
-	if err != nil {
+	read, prompt := cliUnsealSource(args)
+	for {
+		passphrase, err := read()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if passphrase == "" {
+			err = errors.New("empty passphrase")
+		} else if _, err = requestControl("UNSEAL", passphrase); err == nil {
+			return
+		}
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		if !prompt || (passphrase != "" && err.Error() != "bad passphrase") {
+			os.Exit(1)
+		}
 	}
-	if passphrase == "" {
-		fmt.Fprintln(os.Stderr, "empty passphrase")
-		os.Exit(1)
-	}
-	simpleControl("UNSEAL", passphrase)
 }
 
-// resolveCLIUnseal collects the passphrase from the most explicit source
-// available: an explicit arg, piped stdin, or the configured/default
-// unseal command (with stdin inherited so interactive helpers can prompt).
-func resolveCLIUnseal(args []string) (string, error) {
+// cliUnsealSource picks the most explicit passphrase source: an explicit arg,
+// piped stdin, the configured passphrase or command (with stdin inherited so
+// interactive helpers can prompt), or the default tty prompt. Only the
+// default prompt is repeated after an empty or wrong passphrase.
+func cliUnsealSource(args []string) (read func() (string, error), prompt bool) {
 	if len(args) == 1 {
-		return args[0], nil
+		return func() (string, error) { return args[0], nil }, false
 	}
 	info, err := os.Stdin.Stat()
 	if err != nil {
-		return "", err
+		return func() (string, error) { return "", err }, false
 	}
 	if info.Mode()&os.ModeCharDevice == 0 {
-		data, err := io.ReadAll(os.Stdin)
-		return strings.TrimRight(string(data), "\r\n"), err
+		return func() (string, error) {
+			data, err := io.ReadAll(os.Stdin)
+			return strings.TrimRight(string(data), "\r\n"), err
+		}, false
 	}
-	return interactiveUnseal(context.Background(), loadConfigOrExit())
+	cfg := loadConfigOrExit()
+	if cfg.KeyPassphrase != "" || strings.TrimSpace(cfg.KeyPassphraseCommand) != "" {
+		return func() (string, error) { return configuredUnseal(context.Background(), cfg) }, false
+	}
+	return func() (string, error) {
+		p, err := runUnsealCommand(context.Background(), defaultAskpassCommand)
+		if err != nil {
+			return "", fmt.Errorf("no controlling terminal for default unseal prompt; set key_passphrase or key_passphrase_command")
+		}
+		return p, nil
+	}, true
 }
 
 func runSeal() { simpleControl("SEAL") }

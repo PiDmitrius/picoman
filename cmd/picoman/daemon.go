@@ -585,22 +585,6 @@ func configuredUnseal(ctx context.Context, cfg *config.Config) (string, error) {
 	return runUnsealCommand(ctx, cmdline)
 }
 
-// interactiveUnseal returns the passphrase from configuredUnseal, and if
-// nothing is configured runs the default tty-prompt command. Used by CLI
-// when no arg/pipe is supplied. If the default prompt fails because no tty
-// is available, returns a plain "no controlling terminal" error instead of
-// the raw shell output.
-func interactiveUnseal(ctx context.Context, cfg *config.Config) (string, error) {
-	if p, err := configuredUnseal(ctx, cfg); err != nil || p != "" {
-		return p, err
-	}
-	p, err := runUnsealCommand(ctx, defaultAskpassCommand)
-	if err != nil {
-		return "", fmt.Errorf("no controlling terminal for default unseal prompt; set key_passphrase or key_passphrase_command")
-	}
-	return p, nil
-}
-
 // startupAutoUnseal performs the configured auto-unseal in the background.
 // Daemon-startup has no tty, so the default-askpass fallback is intentionally
 // skipped here — if nothing is configured the daemon stays sealed silently.
