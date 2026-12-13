@@ -29,7 +29,7 @@ func TestTransportAuthorizationUsesSeparateNamespaces(t *testing.T) {
 	defer store.Close()
 	cfg := &config.Config{AllowedUsers: []int64{7}, MaxAllowedUsers: []int64{8}}
 	hub := &transportHub{cfg: cfg, clients: clients, out: store}
-	st := agent.New(t.TempDir()+"/key", time.Minute)
+	st := agent.New(t.TempDir()+"/key", time.Minute, time.Minute)
 	for _, msg := range []transport.Message{
 		{Address: transport.Address{Transport: "mx", ChatID: "7"}, SenderID: 7, Text: "/status"},
 		{Address: transport.Address{Transport: "tg", ChatID: "8"}, SenderID: 8, Text: "/status"},
@@ -547,8 +547,8 @@ func TestNormalizeCommandFieldsSplitsUnlockMax(t *testing.T) {
 }
 
 func TestHandleUnlockMaxUsesMaxTTL(t *testing.T) {
-	st := agent.New(t.TempDir()+"/key", time.Hour)
-	if _, err := handleUnlock([]string{"/unlock", "max"}, st, 2*time.Hour); err == nil {
+	st := agent.New(t.TempDir()+"/key", time.Hour, time.Hour)
+	if _, err := handleUnlock([]string{"/unlock", "max"}, &config.Config{}, st); err == nil {
 		t.Fatal("handleUnlock succeeded with locked key")
 	} else if strings.Contains(err.Error(), "bad ttl") {
 		t.Fatalf("max argument was parsed as duration: %v", err)
@@ -935,7 +935,7 @@ func TestChatReplyShowsOnlyResult(t *testing.T) {
 		t.Fatalf("run = %q, want %q", got, want)
 	}
 	cfg := &config.Config{Targets: map[string]config.Target{"host": {User: "user", Host: "host.example"}}}
-	st := agent.New(t.TempDir()+"/key", time.Minute)
+	st := agent.New(t.TempDir()+"/key", time.Minute, time.Minute)
 	for _, fields := range [][]string{
 		{"run", "host", "secret"},
 		{"get", "host", "secret-remote"},
@@ -954,7 +954,7 @@ func TestPutCommandAcceptsGroupSelector(t *testing.T) {
 			"host": {User: "user", Host: "host.example", Groups: []string{"web"}},
 		},
 	}
-	st := agent.New(t.TempDir()+"/key", time.Minute)
+	st := agent.New(t.TempDir()+"/key", time.Minute, time.Minute)
 	reply, err := cmdPut(cmdCtx{cfg: cfg, st: st, audit: newAuditState("chat")}, []string{"put", "@web", "local", "remote"})
 	if err == nil {
 		t.Fatal("command succeeded with locked key")
@@ -974,7 +974,7 @@ func TestPutCommandAcceptsTargetExpression(t *testing.T) {
 			"two": {User: "user", Host: "two.example", Groups: []string{"web"}},
 		},
 	}
-	st := agent.New(t.TempDir()+"/key", time.Minute)
+	st := agent.New(t.TempDir()+"/key", time.Minute, time.Minute)
 	reply, err := cmdPut(cmdCtx{cfg: cfg, st: st, audit: newAuditState("chat")}, []string{"put", "one,@web", "local", "remote"})
 	if err == nil {
 		t.Fatal("command succeeded with locked key")
@@ -993,7 +993,7 @@ func TestGetCommandRejectsGroupSelector(t *testing.T) {
 			"host": {User: "user", Host: "host.example", Groups: []string{"web"}},
 		},
 	}
-	st := agent.New(t.TempDir()+"/key", time.Minute)
+	st := agent.New(t.TempDir()+"/key", time.Minute, time.Minute)
 	if _, err := cmdGet(cmdCtx{cfg: cfg, st: st, audit: newAuditState("all")}, []string{"get", "@web", "remote", "local"}); err == nil {
 		t.Fatal("cmdGet accepted group selector")
 	} else if !strings.Contains(err.Error(), "get on group is not supported") {
@@ -1003,7 +1003,7 @@ func TestGetCommandRejectsGroupSelector(t *testing.T) {
 
 func TestPutCommandRejectsEmptyGroupSelector(t *testing.T) {
 	cfg := &config.Config{Targets: map[string]config.Target{}}
-	st := agent.New(t.TempDir()+"/key", time.Minute)
+	st := agent.New(t.TempDir()+"/key", time.Minute, time.Minute)
 	if _, err := cmdPut(cmdCtx{cfg: cfg, st: st, audit: newAuditState("all")}, []string{"put", "@empty", "local", "remote"}); err == nil {
 		t.Fatal("cmdPut accepted empty group")
 	} else if !strings.Contains(err.Error(), `group "@empty" is empty`) {

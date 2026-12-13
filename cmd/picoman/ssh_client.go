@@ -24,8 +24,8 @@ import (
 	"picoman/internal/config"
 )
 
-func runSSH(ctx context.Context, cfg *config.Config, st *agent.State, t config.Target, command string) (string, int, error) {
-	client, closeClient, err := dialSSH(ctx, cfg, st, t)
+func runSSH(ctx context.Context, cfg *config.Config, st *agent.State, name string, t config.Target, command string) (string, int, error) {
+	client, closeClient, err := dialSSH(ctx, cfg, st, name, t)
 	if err != nil {
 		return err.Error(), 255, nil
 	}
@@ -72,8 +72,8 @@ func (b *lockedBuffer) String() string {
 	return b.b.String()
 }
 
-func getSFTP(ctx context.Context, cfg *config.Config, st *agent.State, t config.Target, remotePath, localPath string) error {
-	client, closeClient, err := dialSSH(ctx, cfg, st, t)
+func getSFTP(ctx context.Context, cfg *config.Config, st *agent.State, name string, t config.Target, remotePath, localPath string) error {
+	client, closeClient, err := dialSSH(ctx, cfg, st, name, t)
 	if err != nil {
 		return err
 	}
@@ -128,8 +128,8 @@ func downloadSFTP(sftpClient *sftp.Client, remotePath, localPath string) error {
 	return nil
 }
 
-func putSFTP(ctx context.Context, cfg *config.Config, st *agent.State, t config.Target, localPath, remotePath string) error {
-	client, closeClient, err := dialSSH(ctx, cfg, st, t)
+func putSFTP(ctx context.Context, cfg *config.Config, st *agent.State, name string, t config.Target, localPath, remotePath string) error {
+	client, closeClient, err := dialSSH(ctx, cfg, st, name, t)
 	if err != nil {
 		return err
 	}
@@ -202,8 +202,8 @@ func remoteTempPath(destination string) (string, error) {
 	return path.Join(path.Dir(destination), name), nil
 }
 
-func dialSSH(ctx context.Context, cfg *config.Config, st *agent.State, t config.Target) (*ssh.Client, func(), error) {
-	signer, err := st.Signer()
+func dialSSH(ctx context.Context, cfg *config.Config, st *agent.State, name string, t config.Target) (*ssh.Client, func(), error) {
+	signer, err := st.Signer(name)
 	if err != nil {
 		return nil, nil, err
 	}

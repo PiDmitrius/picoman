@@ -40,7 +40,7 @@ func TestDialSSHHandshakeTimeout(t *testing.T) {
 	cfg := &config.Config{SSHConnectTimeout: "50ms"}
 	target := config.Target{User: "user", Host: "127.0.0.1", Port: port, PublicKey: publicKey}
 	started := time.Now()
-	if _, _, err := dialSSH(context.Background(), cfg, state, target); err == nil {
+	if _, _, err := dialSSH(context.Background(), cfg, state, "test", target); err == nil {
 		t.Fatal("dialSSH succeeded against a server that never spoke SSH")
 	}
 	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
@@ -75,7 +75,7 @@ func TestDialSSHHandshakeCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := dialSSH(ctx, cfg, state, target)
+		_, _, err := dialSSH(ctx, cfg, state, "test", target)
 		done <- err
 	}()
 	select {
@@ -263,7 +263,7 @@ func unlockedTestState(t *testing.T) (*agent.State, string) {
 	if err := os.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state := agent.New(keyPath, time.Minute)
+	state := agent.New(keyPath, time.Minute, time.Minute)
 	if err := state.Unseal("passphrase"); err != nil {
 		t.Fatal(err)
 	}

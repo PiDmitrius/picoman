@@ -88,7 +88,7 @@ func runDaemon() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	st := agent.New(cfg.KeyPath, config.MaxTTL(cfg))
+	st := agent.New(cfg.KeyPath, config.MaxTTL(cfg), config.MaxHostTTL(cfg))
 	out, err := outbox.Open(config.DBPath(), clients)
 	if err != nil {
 		criticalNotifyConfigured(cfg, clients, "outbox", err)
@@ -696,10 +696,13 @@ func watchUnlockExpiry(ctx context.Context, st *agent.State, hub *transportHub, 
 		case <-ticker.C:
 		}
 
-		if !st.LockExpired(time.Now()) {
-			continue
+		global, hosts := st.LockExpired(time.Now())
+		if global {
+			notifyLockState(hub, audit, "🔒 locked", nil)
 		}
-		notifyLockState(hub, audit, "🔒 locked", nil)
+		for _, host := range hosts {
+			notifyLockState(hub, audit, "🔒 "+host+" locked", nil)
+		}
 	}
 }
 
@@ -1156,7 +1159,7 @@ func cmdMenu(c cmdCtx, _ []string) (cmdReply, error) {
 }
 
 func cmdUnlock(c cmdCtx, fields []string) (cmdReply, error) {
-	text, err := handleUnlock(fields, c.st, config.MaxTTL(c.cfg))
+	text, err := handleUnlock(fields, c.cfg, c.st)
 	if err == nil && c.hub != nil {
 		c.hub.notify(false, text, c.origin)
 		return cmdReply{}, nil
@@ -1194,13 +1197,24 @@ func cmdSeal(c cmdCtx, _ []string) (cmdReply, error) {
 	return cmdReply{text: "⚪ sealed"}, nil
 }
 
-func cmdLock(c cmdCtx, _ []string) (cmdReply, error) {
-	c.st.Lock()
+func cmdLock(c cmdCtx, fields []string) (cmdReply, error) {
+	text := "🔒 locked"
+	switch len(fields) {
+	case 1:
+		c.st.Lock()
+	case 2:
+		if !c.st.LockHost(fields[1]) {
+			return cmdReply{}, fmt.Errorf("%q has no own unlock", fields[1])
+		}
+		text = "🔒 " + fields[1] + " locked"
+	default:
+		return cmdReply{}, errors.New("usage: /lock [host]")
+	}
 	if c.hub != nil {
-		notifyLockState(c.hub, c.audit, "🔒 locked", c.origin)
+		notifyLockState(c.hub, c.audit, text, c.origin)
 		return cmdReply{}, nil
 	}
-	return cmdReply{text: "🔒 locked"}, nil
+	return cmdReply{text: text}, nil
 }
 
 func cmdUpdate(_ cmdCtx, _ []string) (cmdReply, error) {
@@ -1308,8 +1322,10 @@ commands:
 /unlock
 /unlock_1h
 /unlock_max
+/unlock <target> [5m|max]
 /seal
 /lock
+/lock <host>
 /status
 /update
 /host list
@@ -1334,27 +1350,68 @@ commands:
 `)
 }
 
-func handleUnlock(fields []string, st *agent.State, maxTTL time.Duration) (string, error) {
-	ttl := 5 * time.Minute
-	if len(fields) > 2 {
-		return "", errors.New("usage: /unlock [5m]")
-	}
-	if len(fields) == 2 {
-		if fields[1] == "max" {
-			ttl = maxTTL
+// handleUnlock serves /unlock [ttl] for every target and
+// /unlock <target> [ttl] for the named hosts only.
+func handleUnlock(fields []string, cfg *config.Config, st *agent.State) (string, error) {
+	var target, ttlArg string
+	switch len(fields) {
+	case 1:
+	case 2:
+		if _, err := time.ParseDuration(fields[1]); err == nil || fields[1] == "max" {
+			ttlArg = fields[1]
 		} else {
-			var err error
-			ttl, err = time.ParseDuration(fields[1])
-			if err != nil {
-				return "", fmt.Errorf("bad ttl: %w", err)
-			}
+			target = fields[1]
+		}
+	case 3:
+		target, ttlArg = fields[1], fields[2]
+	default:
+		return "", errors.New("usage: /unlock [target] [5m]")
+	}
+	maxTTL := config.MaxTTL(cfg)
+	if target != "" {
+		maxTTL = config.MaxHostTTL(cfg)
+	}
+	ttl := 5 * time.Minute
+	if ttlArg == "max" {
+		ttl = maxTTL
+	} else if ttlArg != "" {
+		var err error
+		if ttl, err = time.ParseDuration(ttlArg); err != nil {
+			return "", fmt.Errorf("bad ttl: %w", err)
 		}
 	}
 
-	if err := st.Unlock(ttl); err != nil {
+	if target == "" {
+		if err := st.Unlock(ttl); err != nil {
+			return "", err
+		}
+		return unlockedText(st), nil
+	}
+	hosts := []string{target}
+	if isTargetExpr(target) {
+		var err error
+		if hosts, err = hostsForTargetExpr(cfg, target); err != nil {
+			return "", err
+		}
+		if len(hosts) == 0 {
+			return "", fmt.Errorf("target expression %q is empty", target)
+		}
+	} else if _, ok := cfg.Target(target); !ok {
+		return "", fmt.Errorf("unknown target %q", target)
+	}
+	if err := st.UnlockHosts(hosts, ttl); err != nil {
 		return "", err
 	}
-	return unlockedText(st), nil
+	return hostsUnlockedText(st, hosts), nil
+}
+
+func hostsUnlockedText(st *agent.State, hosts []string) string {
+	until := st.HostUntil()
+	lines := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		lines = append(lines, "🟡 "+host+" unlocked ("+leftText(until[host])+")")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func unlockedText(st *agent.State) string {
@@ -1373,6 +1430,17 @@ func statusText(st *agent.State) string {
 		lines = append(lines, "🟡 unlocked ("+leftText(st.Until())+")")
 	} else {
 		lines = append(lines, "🔒 locked")
+	}
+	until := st.HostUntil()
+	hosts := make([]string, 0, len(until))
+	for host := range until {
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+	for _, host := range hosts {
+		if time.Now().Before(until[host]) {
+			lines = append(lines, "🟡 "+host+" unlocked ("+leftText(until[host])+")")
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1767,11 +1835,11 @@ func runTarget(ctx context.Context, cfg *config.Config, st *agent.State, name, c
 	if err != nil {
 		return "", 0, err
 	}
-	return runSSH(ctx, cfg, st, t, command)
+	return runSSH(ctx, cfg, st, name, t, command)
 }
 
 func runTargetSelector(ctx context.Context, cfg *config.Config, st *agent.State, selector, command string) (output string, exitCode int, sshFailed bool, err error) {
-	return runTargetSelectorWithRunner(ctx, cfg, selector, command, st.IsUnlocked, func(ctx context.Context, host, command string) (string, int, error) {
+	return runTargetSelectorWithRunner(ctx, cfg, selector, command, st.AnyUnlocked, func(ctx context.Context, host, command string) (string, int, error) {
 		return runTarget(ctx, cfg, st, host, command)
 	})
 }
@@ -1858,7 +1926,7 @@ func targetForSSH(cfg *config.Config, st *agent.State, name string) (config.Targ
 	if t.Disabled {
 		return config.Target{}, fmt.Errorf("target %q is disabled", name)
 	}
-	if !st.IsUnlocked() {
+	if !st.IsUnlockedFor(name) {
 		return config.Target{}, errors.New("key is locked")
 	}
 	return t, nil
@@ -1880,7 +1948,7 @@ func copyFromTarget(ctx context.Context, cfg *config.Config, st *agent.State, ta
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 		return err
 	}
-	return getSFTP(ctx, cfg, st, t, remotePath, localPath)
+	return getSFTP(ctx, cfg, st, targetName, t, remotePath, localPath)
 }
 
 func copyFromTargetSelector(ctx context.Context, cfg *config.Config, st *agent.State, selector, remoteName, localName string) error {
@@ -1908,7 +1976,7 @@ func copyToTarget(ctx context.Context, cfg *config.Config, st *agent.State, targ
 	if err != nil {
 		return err
 	}
-	return putSFTP(ctx, cfg, st, t, localPath, remotePath)
+	return putSFTP(ctx, cfg, st, targetName, t, localPath, remotePath)
 }
 
 func copyToTargetSelector(ctx context.Context, cfg *config.Config, st *agent.State, selector, localName, remoteName string) error {
@@ -1922,7 +1990,7 @@ func copyToTargetSelector(ctx context.Context, cfg *config.Config, st *agent.Sta
 	if len(hosts) == 0 {
 		return fmt.Errorf("target expression %q is empty", selector)
 	}
-	if !st.IsUnlocked() {
+	if !st.AnyUnlocked() {
 		return errors.New("key is locked")
 	}
 	localPath, err := localWorkPath(cfg, localName)
