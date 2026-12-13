@@ -39,6 +39,7 @@ type Config struct {
 	KeyPassphraseCommand string            `json:"key_passphrase_command,omitempty"`
 	ControlSocket        string            `json:"control_socket"`
 	MaxUnlockTTL         string            `json:"max_unlock_ttl"`
+	MaxHostUnlockTTL     string            `json:"max_host_unlock_ttl,omitempty"`
 	SSHConnectTimeout    string            `json:"ssh_connect_timeout,omitempty"`
 	DeveloperDir         string            `json:"developer_dir"`
 	HostDB               string            `json:"host_db"`
@@ -452,6 +453,15 @@ func MaxTTL(c *Config) time.Duration {
 	d, err := time.ParseDuration(c.MaxUnlockTTL)
 	if err != nil || d <= 0 {
 		return 15 * time.Minute
+	}
+	return d
+}
+
+// MaxHostTTL bounds a single target's unlock; empty means max_unlock_ttl.
+func MaxHostTTL(c *Config) time.Duration {
+	d, err := time.ParseDuration(c.MaxHostUnlockTTL)
+	if err != nil || d <= 0 {
+		return MaxTTL(c)
 	}
 	return d
 }

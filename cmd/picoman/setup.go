@@ -36,6 +36,7 @@ func runSetup() {
 	cfg.KeyPassphraseCommand = promptStringKeep(reader, "SSH key passphrase command (stdout = passphrase)", cfg.KeyPassphraseCommand)
 	cfg.ControlSocket = expandPathValue(promptStringKeep(reader, "Control socket", displayPathValue(cfg.ControlSocket)), "")
 	cfg.MaxUnlockTTL = promptDurationKeep(reader, "Max unlock TTL", cfg.MaxUnlockTTL)
+	cfg.MaxHostUnlockTTL = promptDurationKeep(reader, "Max host unlock TTL (empty = max unlock TTL)", cfg.MaxHostUnlockTTL)
 	cfg.SSHConnectTimeout = promptDurationKeep(reader, "SSH connect timeout", cfg.SSHConnectTimeout)
 	cfg.HostDB = expandPathValue(promptStringKeep(reader, "Host database", displayPathValue(cfg.HostDB)), "")
 	cfg.WorkDir = expandPathValue(promptStringKeep(reader, "Local work directory", displayPathValue(cfg.WorkDir)), "")
