@@ -203,29 +203,58 @@ func remoteTempPath(destination string) (string, error) {
 }
 
 func dialSSH(ctx context.Context, cfg *config.Config, st *agent.State, name string, t config.Target) (*ssh.Client, func(), error) {
-	signer, err := st.Signer(name)
-	if err != nil {
-		return nil, nil, err
+	var chain []string
+	if t.Jump != "" {
+		var err error
+		if chain, err = cfg.JumpChain(name); err != nil {
+			return nil, nil, err
+		}
 	}
-	hostKey, err := parsePinnedHostKey(t.PublicKey)
-	if err != nil {
-		return nil, nil, err
+	hops := make([]config.Target, len(chain))
+	for i, hop := range chain {
+		hopTarget, ok := cfg.Target(hop)
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown jump target %q", hop)
+		}
+		if hopTarget.Disabled {
+			return nil, nil, fmt.Errorf("jump target %q is disabled", hop)
+		}
+		hops[i] = hopTarget
+	}
+	chain = append(chain, name)
+	hops = append(hops, t)
+	signers := make([]ssh.Signer, len(chain))
+	for i, hop := range chain {
+		signer, err := st.Signer(hop)
+		if err != nil {
+			return nil, nil, hopError(hop, name, err)
+		}
+		signers[i] = signer
 	}
 
-	address := net.JoinHostPort(t.Host, strconv.Itoa(targetPort(t)))
+	address := targetAddress(hops[0])
 	connectTimeout := config.SSHConnectTimeout(cfg)
 	handshakeDeadline := time.Now().Add(connectTimeout)
 	dialer := net.Dialer{Timeout: connectTimeout}
 	netConn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return nil, nil, fmt.Errorf("connect %s: %w", address, err)
+		return nil, nil, hopError(chain[0], name, fmt.Errorf("connect %s: %w", address, err))
 	}
+	// Every hop runs inside netConn, so its deadline and closing it bound the whole chain.
 	stopHandshakeCancel := context.AfterFunc(ctx, func() { _ = netConn.Close() })
 	defer stopHandshakeCancel()
+	var clients []*ssh.Client
+	closeAll := func() {
+		// The socket goes first: closing a client may block on writing to it.
+		_ = netConn.Close()
+		for i := len(clients) - 1; i >= 0; i-- {
+			_ = clients[i].Close()
+		}
+	}
 	connected := false
 	defer func() {
 		if !connected {
-			netConn.Close()
+			closeAll()
 		}
 	}()
 
@@ -235,38 +264,69 @@ func dialSSH(ctx context.Context, cfg *config.Config, st *agent.State, name stri
 	if err := netConn.SetDeadline(handshakeDeadline); err != nil {
 		return nil, nil, err
 	}
+	conn := netConn
+	for i, hop := range hops {
+		if i > 0 {
+			address = targetAddress(hop)
+			conn, err = clients[i-1].Dial("tcp", address)
+			if err != nil {
+				return nil, nil, hopError(chain[i], name, fmt.Errorf("connect %s: %w", address, err))
+			}
+		}
+		client, err := sshHandshake(conn, address, signers[i], hop)
+		if err != nil {
+			conn.Close()
+			return nil, nil, hopError(chain[i], name, err)
+		}
+		clients = append(clients, client)
+	}
+	if !stopHandshakeCancel() {
+		return nil, nil, ctx.Err()
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := netConn.SetDeadline(deadline); err != nil {
+			return nil, nil, err
+		}
+	} else if err := netConn.SetDeadline(time.Time{}); err != nil {
+		return nil, nil, err
+	}
+
+	stopCancel := context.AfterFunc(ctx, closeAll)
+	connected = true
+	closeClient := func() {
+		stopCancel()
+		closeAll()
+	}
+	return clients[len(clients)-1], closeClient, nil
+}
+
+func sshHandshake(conn net.Conn, address string, signer ssh.Signer, t config.Target) (*ssh.Client, error) {
+	hostKey, err := parsePinnedHostKey(t.PublicKey)
+	if err != nil {
+		return nil, err
+	}
 	clientConfig := &ssh.ClientConfig{
 		User:              t.User,
 		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback:   ssh.FixedHostKey(hostKey),
 		HostKeyAlgorithms: pinnedHostKeyAlgorithms(hostKey),
 	}
-	conn, channels, requests, err := ssh.NewClientConn(netConn, address, clientConfig)
+	c, channels, requests, err := ssh.NewClientConn(conn, address, clientConfig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("ssh handshake: %w", err)
+		return nil, fmt.Errorf("ssh handshake: %w", err)
 	}
-	if !stopHandshakeCancel() {
-		conn.Close()
-		return nil, nil, ctx.Err()
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := netConn.SetDeadline(deadline); err != nil {
-			conn.Close()
-			return nil, nil, err
-		}
-	} else if err := netConn.SetDeadline(time.Time{}); err != nil {
-		conn.Close()
-		return nil, nil, err
-	}
+	return ssh.NewClient(c, channels, requests), nil
+}
 
-	client := ssh.NewClient(conn, channels, requests)
-	stopCancel := context.AfterFunc(ctx, func() { _ = client.Close() })
-	connected = true
-	closeClient := func() {
-		stopCancel()
-		_ = client.Close()
+func targetAddress(t config.Target) string {
+	return net.JoinHostPort(t.Host, strconv.Itoa(targetPort(t)))
+}
+
+func hopError(hop, name string, err error) error {
+	if hop == name {
+		return err
 	}
-	return client, closeClient, nil
+	return fmt.Errorf("jump %s: %w", hop, err)
 }
 
 func pinnedHostKeyAlgorithms(key ssh.PublicKey) []string {

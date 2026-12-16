@@ -1316,6 +1316,7 @@ commands:
 /host info <name>
 /host note <name> [note]
 /host set <name> remote_work_dir [path]
+/host set <name> jump [target]
 /host add
 /host remove <name>
 /groups
@@ -1504,12 +1505,16 @@ func hostText(name string, target config.Target) string {
 	if target.RemoteWorkDir != "" {
 		remoteWorkDir = "\nremote_work_dir: " + html.EscapeString(target.RemoteWorkDir)
 	}
+	jump := ""
+	if target.Jump != "" {
+		jump = "\njump: " + hostNameText(target.Jump)
+	}
 	return fmt.Sprintf("%s\n%s@%s:%d%s",
 		hostNameText(name),
 		html.EscapeString(target.User),
 		html.EscapeString(target.Host),
 		port,
-		state+note+groups+remoteWorkDir,
+		state+note+groups+remoteWorkDir+jump,
 	)
 }
 
@@ -1647,6 +1652,7 @@ func addHostFromFields(fields []string, cfg *config.Config) (string, error) {
 		Port:          port,
 		PublicKey:     publicKey,
 		RemoteWorkDir: existing.RemoteWorkDir,
+		Jump:          existing.Jump,
 		Note:          existing.Note,
 		Groups:        existing.Groups,
 	}
@@ -1681,7 +1687,7 @@ func setHostNote(fields []string, cfg *config.Config) (string, error) {
 
 func setHostField(fields []string, cfg *config.Config) (string, error) {
 	if len(fields) < 2 || len(fields) > 3 {
-		return "", errors.New("usage: host set <name> remote_work_dir [path]")
+		return "", errors.New("usage: host set <name> remote_work_dir|jump [value]")
 	}
 	name := fields[0]
 	field := fields[1]
@@ -1699,8 +1705,17 @@ func setHostField(fields []string, cfg *config.Config) (string, error) {
 			return successText("host remote_work_dir cleared\n" + hostNameText(name)), nil
 		}
 		return successText("host remote_work_dir\n" + hostNameText(name) + "\n" + html.EscapeString(target.RemoteWorkDir)), nil
+	case "jump":
+		target, err := cfg.SetHostJump(name, value)
+		if err != nil {
+			return "", err
+		}
+		if target.Jump == "" {
+			return successText("host jump cleared\n" + hostNameText(name)), nil
+		}
+		return successText("host jump\n" + hostNameText(name) + "\n" + hostNameText(target.Jump)), nil
 	default:
-		return "", errors.New("usage: host set <name> remote_work_dir [path]")
+		return "", errors.New("usage: host set <name> remote_work_dir|jump [value]")
 	}
 }
 

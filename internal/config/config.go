@@ -19,6 +19,7 @@ type Target struct {
 	Port          int      `json:"port,omitempty"`
 	PublicKey     string   `json:"public_key,omitempty"`
 	RemoteWorkDir string   `json:"remote_work_dir,omitempty"`
+	Jump          string   `json:"jump,omitempty"`
 	Disabled      bool     `json:"disabled,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	Groups        []string `json:"groups,omitempty"`
@@ -51,7 +52,10 @@ type Config struct {
 	mu sync.RWMutex
 }
 
-const defaultSSHConnectTimeout = 10 * time.Second
+const (
+	defaultSSHConnectTimeout = 10 * time.Second
+	maxJumpDepth             = 8
+)
 
 func (c *Config) Target(name string) (Target, bool) {
 	c.mu.RLock()
@@ -158,11 +162,74 @@ func (c *Config) SetHostRemoteWorkDir(name, remoteWorkDir string) (Target, error
 	return t, nil
 }
 
+func (c *Config) SetHostJump(name, jump string) (Target, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	old, ok := c.Targets[name]
+	if !ok {
+		return Target{}, fmt.Errorf("unknown host %q", name)
+	}
+	t := old
+	t.Jump = jump
+	if err := ValidateTarget(name, t); err != nil {
+		return Target{}, err
+	}
+	c.Targets[name] = t
+	for other := range c.Targets {
+		if _, err := jumpChain(c.Targets, other); err != nil {
+			c.Targets[name] = old
+			return Target{}, err
+		}
+	}
+	if err := saveHostDBLocked(c); err != nil {
+		c.Targets[name] = old
+		return Target{}, err
+	}
+	return t, nil
+}
+
+// JumpChain returns the targets to pass through to reach name, the directly
+// dialed one first.
+func (c *Config) JumpChain(name string) ([]string, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return jumpChain(c.Targets, name)
+}
+
+func jumpChain(targets map[string]Target, name string) ([]string, error) {
+	var hops []string
+	seen := map[string]bool{name: true}
+	for current := name; ; {
+		t, ok := targets[current]
+		if !ok {
+			return nil, fmt.Errorf("unknown target %q", current)
+		}
+		if t.Jump == "" {
+			slices.Reverse(hops)
+			return hops, nil
+		}
+		if seen[t.Jump] {
+			return nil, fmt.Errorf("target %q: jump cycle through %q", name, t.Jump)
+		}
+		if len(hops) == maxJumpDepth {
+			return nil, fmt.Errorf("target %q: jump chain deeper than %d", name, maxJumpDepth)
+		}
+		seen[t.Jump] = true
+		hops = append(hops, t.Jump)
+		current = t.Jump
+	}
+}
+
 func (c *Config) RemoveTarget(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.Targets[name]; !ok {
 		return fmt.Errorf("unknown host %q", name)
+	}
+	for other, t := range c.Targets {
+		if t.Jump == name {
+			return fmt.Errorf("host %q is jump of %q", name, other)
+		}
 	}
 	delete(c.Targets, name)
 	return saveHostDBLocked(c)
@@ -568,6 +635,9 @@ func ValidateTarget(name string, target Target) error {
 		if !targetNameRe.MatchString(group) {
 			return fmt.Errorf("target %q has bad group %q", name, group)
 		}
+	}
+	if target.Jump != "" && (!targetNameRe.MatchString(target.Jump) || target.Jump == name) {
+		return fmt.Errorf("target %q has bad jump", name)
 	}
 	if badRemoteWorkDir(target.RemoteWorkDir) {
 		return fmt.Errorf("target %q has bad remote_work_dir", name)
