@@ -260,7 +260,7 @@ func (s *controlServer) hostNote(args [][]byte) ([][]byte, error) {
 
 func (s *controlServer) hostSet(args [][]byte) ([][]byte, error) {
 	if len(args) < 2 || len(args) > 3 {
-		return nil, errors.New("usage: HOST_SET <name> remote_work_dir [path]")
+		return nil, errors.New("usage: HOST_SET <name> remote_work_dir|jump [value]")
 	}
 	fields := []string{string(args[0]), string(args[1])}
 	if len(args) == 3 {
@@ -538,6 +538,7 @@ func hostCommandsHelp() string {
 		"  host add [<name> [<user>@<host>:<port> <keytype> <key>]]",
 		"  host note <name> [note]",
 		"  host set <name> remote_work_dir [path]",
+		"  host set <name> jump [target]",
 		"  host remove <name>",
 	}, "\n")
 }
@@ -608,6 +609,9 @@ func runHostInfo(name string) {
 	if t.RemoteWorkDir != "" {
 		fmt.Println("remote_work_dir: " + t.RemoteWorkDir)
 	}
+	if t.Jump != "" {
+		fmt.Println("jump: " + t.Jump)
+	}
 }
 
 func runHostAdd(args []string) {
@@ -648,18 +652,18 @@ func runHostNote(args []string) {
 
 func runHostSet(args []string) {
 	if len(args) < 2 || len(args) > 3 {
-		fmt.Fprintln(os.Stderr, "usage: picoman host set <name> remote_work_dir [path]")
+		fmt.Fprintln(os.Stderr, "usage: picoman host set <name> remote_work_dir|jump [value]")
 		os.Exit(1)
 	}
 	switch args[1] {
-	case "remote_work_dir":
+	case "remote_work_dir", "jump":
 		value := ""
 		if len(args) == 3 {
 			value = args[2]
 		}
 		simpleControl("HOST_SET", args[0], args[1], value)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: picoman host set <name> remote_work_dir [path]")
+		fmt.Fprintln(os.Stderr, "usage: picoman host set <name> remote_work_dir|jump [value]")
 		os.Exit(1)
 	}
 }

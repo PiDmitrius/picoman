@@ -8,7 +8,7 @@ import (
 	"picoman/internal/config"
 )
 
-const version = "v0.1.154"
+const version = "v0.1.155"
 
 func main() {
 	log.SetPrefix("picoman: ")
@@ -102,6 +102,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  host note <name> [<note>]          Set or clear free-form note")
 	fmt.Fprintln(os.Stderr, "  host set <name> remote_work_dir [<path>]")
 	fmt.Fprintln(os.Stderr, "                                     Set or clear target remote work dir")
+	fmt.Fprintln(os.Stderr, "  host set <name> jump [<target>]    Reach target through another target (chains allowed)")
 	fmt.Fprintln(os.Stderr, "  host remove <name>                 Remove target")
 	fmt.Fprintln(os.Stderr, "  groups                             List configured groups")
 	fmt.Fprintln(os.Stderr, "  group list                         List configured groups")

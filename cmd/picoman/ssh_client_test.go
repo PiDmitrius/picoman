@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -275,4 +276,134 @@ func unlockedTestState(t *testing.T) (*agent.State, string) {
 		t.Fatal(err)
 	}
 	return state, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+}
+
+func TestRunSSHThroughJumpChain(t *testing.T) {
+	state, _ := unlockedTestState(t)
+	cfg := &config.Config{SSHConnectTimeout: "5s", HostDB: filepath.Join(t.TempDir(), "hosts.json")}
+	for _, name := range []string{"a", "b", "c"} {
+		port, hostKey := startTestSSHServer(t, name)
+		if err := cfg.UpsertTarget(name, config.Target{User: "user", Host: "127.0.0.1", Port: port, PublicKey: hostKey}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, jump := range map[string]string{"b": "a", "c": "b"} {
+		if _, err := cfg.SetHostJump(name, jump); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target, _ := cfg.Target("c")
+	output, code, err := runSSH(context.Background(), cfg, state, "c", target, "hello")
+	if err != nil || code != 0 || output != "c: hello" {
+		t.Fatalf("runSSH through jumps = %q, %d, %v", output, code, err)
+	}
+
+	jump, _ := cfg.Target("b")
+	_, wrongKey := startTestSSHServer(t, "wrong")
+	jump.PublicKey = wrongKey
+	if err := cfg.UpsertTarget("b", jump); err != nil {
+		t.Fatal(err)
+	}
+	output, code, _ = runSSH(context.Background(), cfg, state, "c", target, "hello")
+	if code != 255 || !strings.HasPrefix(output, "jump b: ssh handshake:") {
+		t.Fatalf("unpinned jump host key = %q, %d", output, code)
+	}
+}
+
+// startTestSSHServer answers exec with "<name>: <command>" and forwards direct-tcpip.
+func startTestSSHServer(t *testing.T, name string) (int, string) {
+	t.Helper()
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverConfig := &ssh.ServerConfig{
+		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil },
+	}
+	serverConfig.AddHostKey(hostSigner)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveTestSSH(conn, name, serverConfig)
+		}
+	}()
+	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostSigner.PublicKey())))
+	return listener.Addr().(*net.TCPAddr).Port, hostKey
+}
+
+func serveTestSSH(conn net.Conn, name string, serverConfig *ssh.ServerConfig) {
+	defer conn.Close()
+	_, channels, requests, err := ssh.NewServerConn(conn, serverConfig)
+	if err != nil {
+		return
+	}
+	go ssh.DiscardRequests(requests)
+	for newChannel := range channels {
+		switch newChannel.ChannelType() {
+		case "direct-tcpip":
+			var forward struct {
+				Host       string
+				Port       uint32
+				OriginHost string
+				OriginPort uint32
+			}
+			if err := ssh.Unmarshal(newChannel.ExtraData(), &forward); err != nil {
+				newChannel.Reject(ssh.ConnectionFailed, err.Error())
+				continue
+			}
+			upstream, err := net.Dial("tcp", net.JoinHostPort(forward.Host, strconv.Itoa(int(forward.Port))))
+			if err != nil {
+				newChannel.Reject(ssh.ConnectionFailed, err.Error())
+				continue
+			}
+			channel, channelRequests, err := newChannel.Accept()
+			if err != nil {
+				upstream.Close()
+				continue
+			}
+			go ssh.DiscardRequests(channelRequests)
+			go func() {
+				_, _ = io.Copy(channel, upstream)
+				channel.Close()
+			}()
+			go func() {
+				_, _ = io.Copy(upstream, channel)
+				upstream.Close()
+			}()
+		case "session":
+			channel, channelRequests, err := newChannel.Accept()
+			if err != nil {
+				continue
+			}
+			go func() {
+				defer channel.Close()
+				for request := range channelRequests {
+					if request.Type != "exec" {
+						request.Reply(false, nil)
+						continue
+					}
+					var exec struct{ Command string }
+					_ = ssh.Unmarshal(request.Payload, &exec)
+					request.Reply(true, nil)
+					_, _ = io.WriteString(channel, name+": "+exec.Command)
+					_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+					return
+				}
+			}()
+		default:
+			newChannel.Reject(ssh.UnknownChannelType, "unsupported")
+		}
+	}
 }
