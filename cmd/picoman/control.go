@@ -198,7 +198,7 @@ func (s *controlServer) run(ctx context.Context, args [][]byte) ([][]byte, error
 	}
 	host, command := string(args[0]), string(args[1])
 	startedCh := s.startAction(runStartAuditText(s.audit, host, command))
-	output, exitCode, sshFailed, err := runTargetSelector(ctx, s.cfg, s.st, host, command)
+	hosts, output, exitCode, sshFailed, err := runTargetSelector(ctx, s.cfg, s.st, host, command)
 	log.Printf("control run host=%s exit=%d err=%v", host, exitCode, err)
 	if err != nil {
 		s.finishAction(startedCh, true, runAuditText(s.audit, host, command, output, err.Error()))
@@ -210,7 +210,7 @@ func (s *controlServer) run(ctx context.Context, args [][]byte) ([][]byte, error
 		// transparently.
 		s.finishAction(startedCh, true, runAuditText(s.audit, host, command, output, "ssh: exit status 255 (connect/auth/protocol)"))
 	} else {
-		s.succeedAction(startedCh, "▶️ run", host, runAuditText(s.audit, host, command, output, ""))
+		s.succeedAction(startedCh, "▶️ run", hosts, runAuditText(s.audit, host, command, output, ""))
 	}
 	return [][]byte{
 		[]byte(output),
@@ -228,7 +228,7 @@ func (s *controlServer) get(ctx context.Context, args [][]byte) ([][]byte, error
 		s.finishAction(startedCh, true, transferAuditText(s.audit, "⬅️ get", host, remote, local, err.Error()))
 		return nil, err
 	}
-	s.succeedAction(startedCh, "⬅️ get", host, transferAuditText(s.audit, "⬅️ get", host, remote, local, ""))
+	s.succeedAction(startedCh, "⬅️ get", []string{host}, transferAuditText(s.audit, "⬅️ get", host, remote, local, ""))
 	return nil, nil
 }
 
@@ -308,11 +308,12 @@ func (s *controlServer) put(ctx context.Context, args [][]byte) ([][]byte, error
 	}
 	host, local, remote := string(args[0]), string(args[1]), string(args[2])
 	startedCh := s.startAction(transferStartAuditText(s.audit, "➡️ put", host, local, remote))
-	if err := copyToTargetSelector(ctx, s.cfg, s.st, host, local, remote); err != nil {
+	hosts, err := copyToTargetSelector(ctx, s.cfg, s.st, host, local, remote)
+	if err != nil {
 		s.finishAction(startedCh, true, transferAuditText(s.audit, "➡️ put", host, local, remote, err.Error()))
 		return nil, err
 	}
-	s.succeedAction(startedCh, "➡️ put", host, transferAuditText(s.audit, "➡️ put", host, local, remote, ""))
+	s.succeedAction(startedCh, "➡️ put", hosts, transferAuditText(s.audit, "➡️ put", host, local, remote, ""))
 	return nil, nil
 }
 
@@ -327,8 +328,8 @@ func (s *controlServer) startAction(text string) <-chan []actionMessage {
 	return ch
 }
 
-func (s *controlServer) succeedAction(startedCh <-chan []actionMessage, action, target, text string) {
-	if startedCh == nil && s.audit.count(action, target) {
+func (s *controlServer) succeedAction(startedCh <-chan []actionMessage, action string, hosts []string, text string) {
+	if startedCh == nil && s.audit.count(action, hosts) {
 		return
 	}
 	s.finishAction(startedCh, true, text)

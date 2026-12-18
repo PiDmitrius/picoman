@@ -1798,7 +1798,7 @@ func handleRun(ctx context.Context, cfg *config.Config, st *agent.State, fields 
 	}
 	target = fields[1]
 	command = strings.Join(fields[2:], " ")
-	output, exitCode, sshFailed, err = runTargetSelector(ctx, cfg, st, target, command)
+	_, output, exitCode, sshFailed, err = runTargetSelector(ctx, cfg, st, target, command)
 	return output, command, target, exitCode, sshFailed, err
 }
 
@@ -1821,7 +1821,8 @@ func handlePut(ctx context.Context, cfg *config.Config, st *agent.State, fields 
 	if len(fields) == 4 {
 		remoteName = fields[3]
 	}
-	return copyToTargetSelector(ctx, cfg, st, fields[1], fields[2], remoteName)
+	_, err := copyToTargetSelector(ctx, cfg, st, fields[1], fields[2], remoteName)
+	return err
 }
 
 func defaultTransferName(name string) string {
@@ -1837,7 +1838,7 @@ func runTarget(ctx context.Context, cfg *config.Config, st *agent.State, name, c
 	return runSSH(ctx, cfg, st, name, t, command)
 }
 
-func runTargetSelector(ctx context.Context, cfg *config.Config, st *agent.State, selector, command string) (output string, exitCode int, sshFailed bool, err error) {
+func runTargetSelector(ctx context.Context, cfg *config.Config, st *agent.State, selector, command string) (hosts []string, output string, exitCode int, sshFailed bool, err error) {
 	return runTargetSelectorWithRunner(ctx, cfg, selector, command, st.AnyUnlocked, func(ctx context.Context, host, command string) (string, int, error) {
 		return runTarget(ctx, cfg, st, host, command)
 	})
@@ -1849,20 +1850,20 @@ type runTargetResult struct {
 	err      error
 }
 
-func runTargetSelectorWithRunner(ctx context.Context, cfg *config.Config, selector, command string, isUnlocked func() bool, runner func(context.Context, string, string) (string, int, error)) (output string, exitCode int, sshFailed bool, err error) {
+func runTargetSelectorWithRunner(ctx context.Context, cfg *config.Config, selector, command string, isUnlocked func() bool, runner func(context.Context, string, string) (string, int, error)) (hosts []string, output string, exitCode int, sshFailed bool, err error) {
 	if !isTargetExpr(selector) {
 		output, exitCode, err = runner(ctx, selector, command)
-		return output, exitCode, exitCode == 255, err
+		return []string{selector}, output, exitCode, exitCode == 255, err
 	}
-	hosts, err := hostsForTargetExpr(cfg, selector)
+	hosts, err = hostsForTargetExpr(cfg, selector)
 	if err != nil {
-		return "", 0, false, err
+		return nil, "", 0, false, err
 	}
 	if len(hosts) == 0 {
-		return "", 0, false, fmt.Errorf("target expression %q is empty", selector)
+		return nil, "", 0, false, fmt.Errorf("target expression %q is empty", selector)
 	}
 	if !isUnlocked() {
-		return "", 0, false, errors.New("key is locked")
+		return nil, "", 0, false, errors.New("key is locked")
 	}
 	results := make([]runTargetResult, len(hosts))
 	sem := make(chan struct{}, maxParallelGroupRuns)
@@ -1914,7 +1915,7 @@ func runTargetSelectorWithRunner(ctx context.Context, cfg *config.Config, select
 			b.WriteString("ok")
 		}
 	}
-	return strings.TrimRight(b.String(), "\n"), finalCode, sshFailed, nil
+	return hosts, strings.TrimRight(b.String(), "\n"), finalCode, sshFailed, nil
 }
 
 func targetForSSH(cfg *config.Config, st *agent.State, name string) (config.Target, error) {
@@ -1978,28 +1979,28 @@ func copyToTarget(ctx context.Context, cfg *config.Config, st *agent.State, targ
 	return putSFTP(ctx, cfg, st, targetName, t, localPath, remotePath)
 }
 
-func copyToTargetSelector(ctx context.Context, cfg *config.Config, st *agent.State, selector, localName, remoteName string) error {
+func copyToTargetSelector(ctx context.Context, cfg *config.Config, st *agent.State, selector, localName, remoteName string) ([]string, error) {
 	if !isTargetExpr(selector) {
-		return copyToTarget(ctx, cfg, st, selector, localName, remoteName)
+		return []string{selector}, copyToTarget(ctx, cfg, st, selector, localName, remoteName)
 	}
 	hosts, err := hostsForTargetExpr(cfg, selector)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(hosts) == 0 {
-		return fmt.Errorf("target expression %q is empty", selector)
+		return nil, fmt.Errorf("target expression %q is empty", selector)
 	}
 	if !st.AnyUnlocked() {
-		return errors.New("key is locked")
+		return nil, errors.New("key is locked")
 	}
 	localPath, err := localWorkPath(cfg, localName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info, err := os.Stat(localPath); err != nil {
-		return err
+		return nil, err
 	} else if info.IsDir() {
-		return errors.New("local file is directory")
+		return nil, errors.New("local file is directory")
 	}
 	var errs []string
 	for _, host := range hosts {
@@ -2008,9 +2009,9 @@ func copyToTargetSelector(ctx context.Context, cfg *config.Config, st *agent.Sta
 		}
 	}
 	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "; "))
+		return nil, errors.New(strings.Join(errs, "; "))
 	}
-	return nil
+	return hosts, nil
 }
 
 func hostsForGroupSelector(cfg *config.Config, selector string) ([]string, error) {

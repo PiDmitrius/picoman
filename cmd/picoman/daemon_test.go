@@ -702,7 +702,7 @@ func TestRunGroupStartsHostsInParallelAndReportsInOrder(t *testing.T) {
 	}, 1)
 
 	go func() {
-		output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
+		_, output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
 			started <- host
 			<-release
 			return host + " output", 0, nil
@@ -750,7 +750,7 @@ func TestRunTargetExpressionCanStartWithHost(t *testing.T) {
 	}
 	var ran []string
 	var ranMu sync.Mutex
-	output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "one,@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
+	_, output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "one,@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
 		ranMu.Lock()
 		ran = append(ran, host)
 		ranMu.Unlock()
@@ -783,7 +783,7 @@ func TestRunGroupLimitsParallelHosts(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, _, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(context.Context, string, string) (string, int, error) {
+		_, _, _, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(context.Context, string, string) (string, int, error) {
 			started <- struct{}{}
 			<-release
 			return "", 0, nil
@@ -823,7 +823,7 @@ func TestRunGroupPreservesExitCodePrecedence(t *testing.T) {
 			"two": {User: "user", Host: "two.example", Groups: []string{"web"}},
 		},
 	}
-	output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
+	_, output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
 		if host == "one" {
 			return "one failed", 3, nil
 		}
@@ -859,7 +859,7 @@ func TestRunGroupPreservesMixedErrorAndExitPrecedence(t *testing.T) {
 		{name: "error first", oneErr: errors.New("transport failed"), twoCode: 2, wantCode: 255},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
+			_, output, code, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
 				if host == "one" {
 					return "", tt.oneCode, tt.oneErr
 				}
@@ -884,12 +884,12 @@ func TestRunGroupRejectsEmptyGroupAndLockedKey(t *testing.T) {
 			"one": {User: "user", Host: "one.example", Groups: []string{"web"}},
 		},
 	}
-	if _, _, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@empty", "uptime", func() bool { return true }, nil); err == nil {
+	if _, _, _, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@empty", "uptime", func() bool { return true }, nil); err == nil {
 		t.Fatal("empty group succeeded")
 	} else if !strings.Contains(err.Error(), `group "@empty" is empty`) {
 		t.Fatalf("empty group error = %v", err)
 	}
-	if _, _, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return false }, nil); err == nil {
+	if _, _, _, _, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "uptime", func() bool { return false }, nil); err == nil {
 		t.Fatal("locked group run succeeded")
 	} else if err.Error() != "key is locked" {
 		t.Fatalf("locked group error = %v", err)
@@ -1299,9 +1299,9 @@ func containsAny(s string, needles ...string) bool {
 func TestDigestCountsSuccessfulActions(t *testing.T) {
 	s := &controlServer{audit: newAuditState("digest")}
 	for i := 0; i < 15; i++ {
-		s.succeedAction(s.startAction("start"), "▶️ run", "web", "done")
+		s.succeedAction(s.startAction("start"), "▶️ run", []string{"web"}, "done")
 	}
-	s.succeedAction(s.startAction("start"), "➡️ put", "web", "done")
+	s.succeedAction(s.startAction("start"), "➡️ put", []string{"web"}, "done")
 	start := time.Date(2026, 1, 1, 15, 0, 0, 0, time.UTC)
 	s.audit.since = start
 	got := s.audit.digestTextLocked(start.Add(time.Hour))
@@ -1313,7 +1313,7 @@ func TestDigestCountsSuccessfulActions(t *testing.T) {
 func TestDigestSplitsAtMessageLimit(t *testing.T) {
 	a := newAuditState("digest")
 	for i := 0; i < 300; i++ {
-		a.count("▶️ run", "host-"+strconv.Itoa(i))
+		a.count("▶️ run", []string{"host-" + strconv.Itoa(i)})
 	}
 	texts := a.digestTextLocked(time.Now())
 	lines := 0
@@ -1330,7 +1330,7 @@ func TestDigestSplitsAtMessageLimit(t *testing.T) {
 
 func TestDigestBoundsLongTarget(t *testing.T) {
 	a := newAuditState("digest")
-	a.count("▶️ run", strings.Repeat("production-application-server,", 200))
+	a.count("▶️ run", []string{strings.Repeat("production-application-server,", 200)})
 	texts := a.digestTextLocked(time.Now())
 	if len(texts) != 1 || len(texts[0]) > outbox.MaxMessageBytes || !strings.HasSuffix(texts[0], "</b> ×1") {
 		t.Fatalf("digest = %d parts, first %d bytes", len(texts), len(texts[0]))
@@ -1342,8 +1342,8 @@ func TestDigestSurvivesRestart(t *testing.T) {
 	save := func(v string) error { saved = v; return nil }
 	first := newAuditState("digest")
 	first.attachStore("", save)
-	first.count("▶️ run", "web")
-	first.count("▶️ run", "web")
+	first.count("▶️ run", []string{"web"})
+	first.count("▶️ run", []string{"web"})
 	second := newAuditState("digest")
 	second.attachStore(saved, save)
 	if got := second.digestTextLocked(time.Now()); !strings.Contains(got[0], "▶️ run <b>web</b> ×2") {
@@ -1361,7 +1361,7 @@ func TestLockSendsDigestFirst(t *testing.T) {
 	defer store.Close()
 	hub := &transportHub{cfg: &config.Config{AllowedUsers: []int64{1}}, clients: clients, out: store}
 	audit := newAuditState("digest")
-	audit.count("▶️ run", "web")
+	audit.count("▶️ run", []string{"web"})
 	notifyLockState(hub, audit, "🔒 locked", nil)
 	for i := 0; i < 2; i++ {
 		if err := store.SendOne(context.Background()); err != nil {
@@ -1378,7 +1378,7 @@ func TestGroupRunFlagsSSHFailureBehindRemoteExit(t *testing.T) {
 		"a": {User: "user", Host: "a.example", Groups: []string{"web"}},
 		"b": {User: "user", Host: "b.example", Groups: []string{"web"}},
 	}}
-	_, code, sshFailed, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "true", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
+	_, _, code, sshFailed, err := runTargetSelectorWithRunner(context.Background(), cfg, "@web", "true", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
 		if host == "a" {
 			return "", 2, nil
 		}
@@ -1391,11 +1391,66 @@ func TestGroupRunFlagsSSHFailureBehindRemoteExit(t *testing.T) {
 
 func TestDigestDoesNotCountUnsavedCall(t *testing.T) {
 	a := newAuditState("digest")
-	a.attachStore("", func(string) error { return errors.New("database is locked") })
-	if a.count("▶️ run", "web") {
+	saves := 0
+	a.attachStore("", func(string) error { saves++; return errors.New("database is locked") })
+	if a.count("▶️ run", []string{"web", "db"}) {
 		t.Fatal("count reported success without saving")
 	}
-	if len(a.counts) != 0 {
-		t.Fatalf("counts = %v, want empty", a.counts)
+	if len(a.counts) != 0 || saves != 2 {
+		t.Fatalf("counts = %v, saves = %d, want empty after one save on attach and one per call", a.counts, saves)
+	}
+}
+
+func TestDigestCountsResolvedHosts(t *testing.T) {
+	cfg := &config.Config{Targets: map[string]config.Target{
+		"a": {User: "user", Host: "a.example", Groups: []string{"web"}},
+		"b": {User: "user", Host: "b.example", Groups: []string{"web"}},
+		"c": {User: "user", Host: "c.example", Groups: []string{"web", "db"}},
+		"d": {User: "user", Host: "d.example"},
+	}}
+	s := &controlServer{audit: newAuditState("digest")}
+	saves := 0
+	s.audit.attachStore("", func(string) error { saves++; return nil })
+	run := func(selector string, exit int) {
+		hosts, _, _, sshFailed, err := runTargetSelectorWithRunner(context.Background(), cfg, selector, "true", func() bool { return true }, func(_ context.Context, host, _ string) (string, int, error) {
+			return "", exit, nil
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", selector, err)
+		}
+		if !sshFailed {
+			s.succeedAction(s.startAction("start"), "▶️ run", hosts, "done")
+		}
+	}
+	run("a", 0)
+	run("a,b", 0)
+	run("b,a", 0)
+	run("@web", 0)
+	run("@web^c", 0)
+	run("@web+@db,d", 0)
+	run("a,a,@web", 0)
+	run("@db", 255)
+	cfg.Targets["d"] = config.Target{User: "user", Host: "d.example", Groups: []string{"web"}}
+	run("@web", 0)
+	s.audit.count("➡️ put", []string{"b", "c"})
+	if saves != 10 {
+		t.Fatalf("saves = %d, want one on attach and one per counted call", saves)
+	}
+	start := time.Date(2026, 1, 1, 15, 0, 0, 0, time.UTC)
+	s.audit.since = start
+	got := s.audit.digestTextLocked(start.Add(time.Hour))
+	want := "📊 15:00–16:00\n▶️ run <b>a</b> ×7\n▶️ run <b>b</b> ×6\n➡️ put <b>b</b> ×1\n▶️ run <b>c</b> ×4\n➡️ put <b>c</b> ×1\n▶️ run <b>d</b> ×2"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("digest = %q, want %q", got, want)
+	}
+}
+
+func TestDigestKeepsSavedExpressionCounts(t *testing.T) {
+	a := newAuditState("digest")
+	a.attachStore(`{"since":1767279600,"counts":[{"action":"▶️ run","target":"@web","n":3},{"action":"▶️ run","target":"a","n":1}]}`, func(string) error { return nil })
+	a.count("▶️ run", []string{"a", "b"})
+	got := a.digestTextLocked(time.Now())
+	if len(got) != 1 || !strings.HasSuffix(got[0], "\n▶️ run <b>@web</b> ×3\n▶️ run <b>a</b> ×2\n▶️ run <b>b</b> ×1") {
+		t.Fatalf("digest = %q", got)
 	}
 }
