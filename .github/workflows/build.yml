@@ -9,4 +9,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - run: go build -buildvcs=false ./cmd/picoman
+      - run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          go build ./cmd/picoman
