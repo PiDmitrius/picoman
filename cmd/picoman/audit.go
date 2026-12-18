@@ -17,17 +17,17 @@ import (
 )
 
 // In digest level, successful control-socket run/get/put are counted per
-// action and target and reported at the top of each hour, on loglevel change,
-// before a lock or seal notice, on shutdown and on demand; failures are
-// reported immediately. A digest covers the time since the previous one and a
-// call belongs to the digest in which it completes; an hour without calls
-// sends nothing and keeps the interval open, an explicit request answers "no
-// calls". Counts are mirrored to the store on every change and cleared only
-// after the digest is queued for at least one recipient, so a crash or an
-// unavailable transport repeats or delays a digest instead of losing it;
-// counts left by a previous process are reported at startup. A call is
-// counted if it starts in digest level; if its count cannot be stored it is
-// reported immediately instead.
+// action and each host the call resolved to, and reported at the top of each
+// hour, on loglevel change, before a lock or seal notice, on shutdown and on
+// demand; failures are reported immediately. A digest covers the time since
+// the previous one and a call belongs to the digest in which it completes; an
+// hour without calls sends nothing and keeps the interval open, an explicit
+// request answers "no calls". Counts are mirrored to the store on every
+// change and cleared only after the digest is queued for at least one
+// recipient, so a crash or an unavailable transport repeats or delays a digest
+// instead of losing it; counts left by a previous process are reported at
+// startup. A call is counted if it starts in digest level; if its count cannot
+// be stored it is reported immediately instead.
 type auditState struct {
 	mu       sync.Mutex
 	logLevel string
@@ -110,16 +110,20 @@ func (a *auditState) persistLocked() error {
 	return err
 }
 
-func (a *auditState) count(action, target string) bool {
+func (a *auditState) count(action string, hosts []string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	k := digestKey{action, target}
-	a.counts[k]++
+	for _, host := range hosts {
+		a.counts[digestKey{action, host}]++
+	}
 	if a.persistLocked() == nil {
 		return true
 	}
-	if a.counts[k]--; a.counts[k] == 0 {
-		delete(a.counts, k)
+	for _, host := range hosts {
+		k := digestKey{action, host}
+		if a.counts[k]--; a.counts[k] == 0 {
+			delete(a.counts, k)
+		}
 	}
 	return false
 }

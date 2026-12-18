@@ -8,7 +8,7 @@ import (
 	"picoman/internal/config"
 )
 
-const version = "v0.1.155"
+const version = "v0.1.156"
 
 func main() {
 	log.SetPrefix("picoman: ")
